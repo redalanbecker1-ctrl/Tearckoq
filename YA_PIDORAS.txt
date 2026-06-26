@@ -1,0 +1,1102 @@
+--[[
+  Админ-панель от Marckoq
+  Версия: 1.5
+  Исправления: Lock Speed/Jump, FPS Limiter, анимации, чат-логгер
+]]
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- Переменные состояния
+local menuOpen = false
+local flyEnabled = false
+local flySpeed = 50
+local flyKey = Enum.KeyCode.G
+local toggleKey = Enum.KeyCode.V
+local walkSpeed = 16
+local jumpPower = 50
+local lockSpeed = false
+local lockJump = false
+local lastServerSpeed = 16
+local lastServerJump = 50
+local espEnabled = false
+local espColor = Color3.new(1, 1, 1)
+local noFog = false
+local fullBright = false
+local potatoMode = false
+local fpsLimitEnabled = false
+local fpsLimit = 60
+local fpsLimiter = nil
+local chatLogs = {}
+
+-- Создание GUI
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "MarckoqAdminPanel"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.new(0, 600, 0, 400)
+mainFrame.Position = UDim2.new(0.5, -300, 0.5, -200)
+mainFrame.BackgroundColor3 = Color3.new(0, 0, 0)
+mainFrame.BackgroundTransparency = 0.3
+mainFrame.BorderSizePixel = 0
+mainFrame.Visible = false
+mainFrame.Parent = screenGui
+
+local UICorner = Instance.new("UICorner")
+UICorner.CornerRadius = UDim.new(0, 15)
+UICorner.Parent = mainFrame
+
+-- Анимация появления/сворачивания
+local TweenService = game:GetService("TweenService")
+local function animateMenu(show)
+	local tweenInfo = TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	local targetScale = show and 1 or 0
+	local targetTransparency = show and 0.3 or 1
+	
+	mainFrame.Visible = true
+	local tween = TweenService:Create(mainFrame, tweenInfo, {
+		Scale = targetScale,
+		BackgroundTransparency = targetTransparency
+	})
+	tween:Play()
+	if not show then
+		task.delay(0.3, function() 
+			mainFrame.Visible = false 
+			mainFrame.Scale = 0
+		end)
+	end
+end
+
+-- Кнопки свернуть/закрыть
+local topBar = Instance.new("Frame")
+topBar.Size = UDim2.new(1, 0, 0, 30)
+topBar.BackgroundColor3 = Color3.new(0.8, 0, 0)
+topBar.BackgroundTransparency = 0.5
+topBar.BorderSizePixel = 0
+topBar.Parent = mainFrame
+
+local topCorner = Instance.new("UICorner")
+topCorner.CornerRadius = UDim.new(0, 15)
+topCorner.Parent = topBar
+
+local minimizeBtn = Instance.new("TextButton")
+minimizeBtn.Size = UDim2.new(0, 30, 0, 30)
+minimizeBtn.Position = UDim2.new(1, -70, 0, 0)
+minimizeBtn.Text = "—"
+minimizeBtn.TextColor3 = Color3.new(1, 1, 1)
+minimizeBtn.BackgroundColor3 = Color3.new(0.8, 0, 0)
+minimizeBtn.BackgroundTransparency = 0.5
+minimizeBtn.Parent = topBar
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 30, 0, 30)
+closeBtn.Position = UDim2.new(1, -35, 0, 0)
+closeBtn.Text = "✕"
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.BackgroundColor3 = Color3.new(0.8, 0, 0)
+closeBtn.BackgroundTransparency = 0.5
+closeBtn.Parent = topBar
+
+-- Сделаем кнопки круглыми
+local function makeRound(btn)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(1, 0)
+	c.Parent = btn
+end
+makeRound(minimizeBtn)
+makeRound(closeBtn)
+
+minimizeBtn.MouseButton1Click:Connect(function()
+	menuOpen = false
+	animateMenu(false)
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+	-- Отключаем все функции
+	flyEnabled = false
+	espEnabled = false
+	noFog = false
+	fullBright = false
+	potatoMode = false
+	fpsLimitEnabled = false
+	clearESP()
+	if fpsLimiter then
+		fpsLimiter:Disconnect()
+		fpsLimiter = nil
+	end
+	screenGui:Destroy()
+end)
+
+-- Разделы
+local sidebar = Instance.new("Frame")
+sidebar.Size = UDim2.new(0, 120, 1, -30)
+sidebar.Position = UDim2.new(0, 0, 0, 30)
+sidebar.BackgroundColor3 = Color3.new(0.2, 0, 0)
+sidebar.BackgroundTransparency = 0.5
+sidebar.BorderSizePixel = 0
+sidebar.Parent = mainFrame
+
+local contentArea = Instance.new("Frame")
+contentArea.Size = UDim2.new(1, -120, 1, -30)
+contentArea.Position = UDim2.new(0, 120, 0, 30)
+contentArea.BackgroundColor3 = Color3.new(0, 0, 0)
+contentArea.BackgroundTransparency = 0.5
+contentArea.BorderSizePixel = 0
+contentArea.Parent = mainFrame
+
+local sidebarCorner = Instance.new("UICorner")
+sidebarCorner.CornerRadius = UDim.new(0, 15)
+sidebarCorner.Parent = sidebar
+
+-- Создание разделов
+local sections = {"Local", "Visuals", "Combat", "Chat", "Efficiency", "Settings", "Credits"}
+local currentSection = "Local"
+
+local function createSectionButton(name)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 0, 40)
+	btn.Text = name
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.BackgroundColor3 = Color3.new(0.8, 0, 0)
+	btn.BackgroundTransparency = 1
+	btn.BorderSizePixel = 0
+	btn.Parent = sidebar
+	
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 10)
+	c.Parent = btn
+	
+	btn.MouseButton1Click:Connect(function()
+		for _, child in pairs(contentArea:GetChildren()) do
+			if child:IsA("Frame") then child.Visible = false end
+		end
+		local sectionFrame = contentArea:FindFirstChild(name)
+		if sectionFrame then sectionFrame.Visible = true end
+		currentSection = name
+	end)
+	return btn
+end
+
+-- Создаем все разделы
+for _, name in ipairs(sections) do
+	createSectionButton(name)
+end
+
+-- Содержимое разделов
+local function createSectionContent(name)
+	local frame = Instance.new("Frame")
+	frame.Name = name
+	frame.Size = UDim2.new(1, 0, 1, 0)
+	frame.BackgroundColor3 = Color3.new(0, 0, 0)
+	frame.BackgroundTransparency = 0.8
+	frame.BorderSizePixel = 0
+	frame.Visible = false
+	frame.Parent = contentArea
+	return frame
+end
+
+-- LOCAL SECTION
+local localFrame = createSectionContent("Local")
+
+local function createLocalControl(label, value, min, max, isLocked, onValueChange, onLockToggle)
+	local container = Instance.new("Frame")
+	container.Size = UDim2.new(0, 250, 0, 80)
+	container.Position = UDim2.new(0, 20, 0, 20)
+	container.BackgroundColor3 = Color3.new(0, 0, 0)
+	container.BackgroundTransparency = 0.5
+	container.BorderSizePixel = 0
+	container.Parent = localFrame
+	
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 10)
+	c.Parent = container
+	
+	local labelText = Instance.new("TextLabel")
+	labelText.Size = UDim2.new(1, 0, 0, 20)
+	labelText.Text = label
+	labelText.TextColor3 = Color3.new(1, 1, 1)
+	labelText.BackgroundTransparency = 1
+	labelText.TextXAlignment = Enum.TextXAlignment.Left
+	labelText.Parent = container
+	
+	local lockBtn = Instance.new("TextButton")
+	lockBtn.Size = UDim2.new(0, 60, 0, 20)
+	lockBtn.Position = UDim2.new(1, -70, 0, 0)
+	lockBtn.Text = isLocked and "ON" or "OFF"
+	lockBtn.TextColor3 = Color3.new(1, 1, 1)
+	lockBtn.BackgroundColor3 = isLocked and Color3.new(0, 1, 0) or Color3.new(1, 0, 0)
+	lockBtn.BorderSizePixel = 0
+	lockBtn.Parent = container
+	
+	local cLock = Instance.new("UICorner")
+	cLock.CornerRadius = UDim.new(1, 0)
+	cLock.Parent = lockBtn
+	
+	local slider = Instance.new("Frame")
+	slider.Size = UDim2.new(0.8, 0, 0, 5)
+	slider.Position = UDim2.new(0, 0, 0.5, 0)
+	slider.BackgroundColor3 = Color3.new(0.3, 0.3, 0.3)
+	slider.BorderSizePixel = 0
+	slider.Parent = container
+	
+	local sliderFill = Instance.new("Frame")
+	sliderFill.Size = UDim2.new(0, 0, 1, 0)
+	sliderFill.BackgroundColor3 = Color3.new(0.8, 0, 0)
+	sliderFill.BorderSizePixel = 0
+	sliderFill.Parent = slider
+	
+	local valueBox = Instance.new("TextBox")
+	valueBox.Size = UDim2.new(0, 50, 0, 20)
+	valueBox.Position = UDim2.new(1, -60, 0.5, -10)
+	valueBox.Text = tostring(value)
+	valueBox.TextColor3 = Color3.new(1, 1, 1)
+	valueBox.BackgroundColor3 = Color3.new(0.2, 0.2, 0.2)
+	valueBox.BorderSizePixel = 0
+	valueBox.Parent = container
+	
+	local cBox = Instance.new("UICorner")
+	cBox.CornerRadius = UDim.new(0, 5)
+	cBox.Parent = valueBox
+	
+	local dragging = false
+	slider.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+		end
+	end)
+	slider.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = false
+		end
+	end)
+	slider.InputChanged:Connect(function(input)
+		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local pos = math.clamp((input.Position.X - slider.AbsolutePosition.X) / slider.AbsoluteSize.X, 0, 1)
+			local val = min + (max - min) * pos
+			sliderFill.Size = UDim2.new(pos, 0, 1, 0)
+			valueBox.Text = tostring(math.floor(val))
+			onValueChange(math.floor(val))
+		end
+	end)
+	valueBox.FocusLost:Connect(function()
+		local val = tonumber(valueBox.Text) or min
+		val = math.clamp(val, min, max)
+		valueBox.Text = tostring(val)
+		sliderFill.Size = UDim2.new((val - min) / (max - min), 0, 1, 0)
+		onValueChange(val)
+	end)
+	
+	lockBtn.MouseButton1Click:Connect(function()
+		local newState = not (lockBtn.Text == "ON")
+		lockBtn.Text = newState and "ON" or "OFF"
+		lockBtn.BackgroundColor3 = newState and Color3.new(0, 1, 0) or Color3.new(1, 0, 0)
+		onLockToggle(newState)
+	end)
+	
+	return container
+end
+
+-- WalkSpeed
+local currentWalkSpeed = 16
+local walkLocked = false
+createLocalControl("WalkSpeed", 16, 1, 100, false, function(val)
+	currentWalkSpeed = val
+	if not walkLocked then
+		LocalPlayer.Character:FindFirstChild("Humanoid").WalkSpeed = val
+		lastServerSpeed = val
+	end
+end, function(state)
+	walkLocked = state
+	if state then
+		lastServerSpeed = LocalPlayer.Character:FindFirstChild("Humanoid").WalkSpeed
+		-- Если включена блокировка, сразу применяем текущую скорость
+		if currentWalkSpeed ~= 0 then
+			LocalPlayer.Character:FindFirstChild("Humanoid").WalkSpeed = currentWalkSpeed
+		end
+	end
+end)
+
+-- JumpPower
+local currentJumpPower = 50
+local jumpLocked = false
+createLocalControl("JumpPower", 50, 1, 100, false, function(val)
+	currentJumpPower = val
+	if not jumpLocked then
+		LocalPlayer.Character:FindFirstChild("Humanoid").JumpPower = val
+		lastServerJump = val
+	end
+end, function(state)
+	jumpLocked = state
+	if state then
+		lastServerJump = LocalPlayer.Character:FindFirstChild("Humanoid").JumpPower
+		if currentJumpPower ~= 0 then
+			LocalPlayer.Character:FindFirstChild("Humanoid").JumpPower = currentJumpPower
+		end
+	end
+end)
+
+-- Fly
+local flyContainer = Instance.new("Frame")
+flyContainer.Size = UDim2.new(0, 250, 0, 80)
+flyContainer.Position = UDim2.new(0, 20, 0, 180)
+flyContainer.BackgroundColor3 = Color3.new(0, 0, 0)
+flyContainer.BackgroundTransparency = 0.5
+flyContainer.BorderSizePixel = 0
+flyContainer.Parent = localFrame
+
+local flyCorner = Instance.new("UICorner")
+flyCorner.CornerRadius = UDim.new(0, 10)
+flyCorner.Parent = flyContainer
+
+local flyLabel = Instance.new("TextLabel")
+flyLabel.Size = UDim2.new(1, 0, 0, 20)
+flyLabel.Text = "Fly"
+flyLabel.TextColor3 = Color3.new(1, 1, 1)
+flyLabel.BackgroundTransparency = 1
+flyLabel.TextXAlignment = Enum.TextXAlignment.Left
+flyLabel.Parent = flyContainer
+
+local flyToggle = Instance.new("TextButton")
+flyToggle.Size = UDim2.new(0, 60, 0, 20)
+flyToggle.Position = UDim2.new(1, -70, 0, 0)
+flyToggle.Text = "OFF"
+flyToggle.TextColor3 = Color3.new(1, 1, 1)
+flyToggle.BackgroundColor3 = Color3.new(1, 0, 0)
+flyToggle.BorderSizePixel = 0
+flyToggle.Parent = flyContainer
+
+local flyCorner2 = Instance.new("UICorner")
+flyCorner2.CornerRadius = UDim.new(1, 0)
+flyCorner2.Parent = flyToggle
+
+local keybindBox = Instance.new("TextBox")
+keybindBox.Size = UDim2.new(0, 50, 0, 20)
+keybindBox.Position = UDim2.new(0, 0, 0.5, -10)
+keybindBox.Text = "G"
+keybindBox.TextColor3 = Color3.new(1, 1, 1)
+keybindBox.BackgroundColor3 = Color3.new(0.2, 0.2, 0.2)
+keybindBox.BorderSizePixel = 0
+keybindBox.Parent = flyContainer
+
+local keybindCorner = Instance.new("UICorner")
+keybindCorner.CornerRadius = UDim.new(0, 5)
+keybindCorner.Parent = keybindBox
+
+flyToggle.MouseButton1Click:Connect(function()
+	flyEnabled = not flyEnabled
+	flyToggle.Text = flyEnabled and "ON" or "OFF"
+	flyToggle.BackgroundColor3 = flyEnabled and Color3.new(0, 1, 0) or Color3.new(1, 0, 0)
+end)
+
+keybindBox.FocusLost:Connect(function()
+	keybindBox.Text = "Waiting for key..."
+	local key = UserInputService.InputBegan:Wait()
+	keybindBox.Text = key.KeyCode.Name
+	flyKey = key.KeyCode
+end)
+
+-- Noclip
+local noclipContainer = Instance.new("Frame")
+noclipContainer.Size = UDim2.new(0, 250, 0, 40)
+noclipContainer.Position = UDim2.new(0, 20, 0, 270)
+noclipContainer.BackgroundColor3 = Color3.new(0, 0, 0)
+noclipContainer.BackgroundTransparency = 0.5
+noclipContainer.BorderSizePixel = 0
+noclipContainer.Parent = localFrame
+
+local noclipCorner = Instance.new("UICorner")
+noclipCorner.CornerRadius = UDim.new(0, 10)
+noclipCorner.Parent = noclipContainer
+
+local noclipLabel = Instance.new("TextLabel")
+noclipLabel.Size = UDim2.new(1, 0, 0, 20)
+noclipLabel.Text = "Noclip"
+noclipLabel.TextColor3 = Color3.new(1, 1, 1)
+noclipLabel.BackgroundTransparency = 1
+noclipLabel.TextXAlignment = Enum.TextXAlignment.Left
+noclipLabel.Parent = noclipContainer
+
+local noclipToggle = Instance.new("TextButton")
+noclipToggle.Size = UDim2.new(0, 60, 0, 20)
+noclipToggle.Position = UDim2.new(1, -70, 0, 0)
+noclipToggle.Text = "OFF"
+noclipToggle.TextColor3 = Color3.new(1, 1, 1)
+noclipToggle.BackgroundColor3 = Color3.new(1, 0, 0)
+noclipToggle.BorderSizePixel = 0
+noclipToggle.Parent = noclipContainer
+
+local noclipCorner2 = Instance.new("UICorner")
+noclipCorner2.CornerRadius = UDim.new(1, 0)
+noclipCorner2.Parent = noclipToggle
+
+noclipToggle.MouseButton1Click:Connect(function()
+	local state = noclipToggle.Text == "OFF"
+	noclipToggle.Text = state and "ON" or "OFF"
+	noclipToggle.BackgroundColor3 = state and Color3.new(0, 1, 0) or Color3.new(1, 0, 0)
+	if state then
+		for _, part in pairs(LocalPlayer.Character:GetChildren()) do
+			if part:IsA("BasePart") then
+				part.CanCollide = false
+			end
+		end
+	else
+		for _, part in pairs(LocalPlayer.Character:GetChildren()) do
+			if part:IsA("BasePart") then
+				part.CanCollide = true
+			end
+		end
+	end
+end)
+
+-- VISUALS SECTION
+local visualFrame = createSectionContent("Visuals")
+
+-- ESP
+local espContainer = Instance.new("Frame")
+espContainer.Size = UDim2.new(0, 250, 0, 60)
+espContainer.Position = UDim2.new(0, 20, 0, 20)
+espContainer.BackgroundColor3 = Color3.new(0, 0, 0)
+espContainer.BackgroundTransparency = 0.5
+espContainer.BorderSizePixel = 0
+espContainer.Parent = visualFrame
+
+local espCorner = Instance.new("UICorner")
+espCorner.CornerRadius = UDim.new(0, 10)
+espCorner.Parent = espContainer
+
+local espLabel = Instance.new("TextLabel")
+espLabel.Size = UDim2.new(1, 0, 0, 20)
+espLabel.Text = "ESP"
+espLabel.TextColor3 = Color3.new(1, 1, 1)
+espLabel.BackgroundTransparency = 1
+espLabel.TextXAlignment = Enum.TextXAlignment.Left
+espLabel.Parent = espContainer
+
+local espToggle = Instance.new("TextButton")
+espToggle.Size = UDim2.new(0, 60, 0, 20)
+espToggle.Position = UDim2.new(1, -70, 0, 0)
+espToggle.Text = "OFF"
+espToggle.TextColor3 = Color3.new(1, 1, 1)
+espToggle.BackgroundColor3 = Color3.new(1, 0, 0)
+espToggle.BorderSizePixel = 0
+espToggle.Parent = espContainer
+
+local espCorner2 = Instance.new("UICorner")
+espCorner2.CornerRadius = UDim.new(1, 0)
+espCorner2.Parent = espToggle
+
+local colorDropdown = Instance.new("TextButton")
+colorDropdown.Size = UDim2.new(0, 60, 0, 20)
+colorDropdown.Position = UDim2.new(0, 0, 0.5, 0)
+colorDropdown.Text = "White"
+colorDropdown.TextColor3 = Color3.new(1, 1, 1)
+colorDropdown.BackgroundColor3 = Color3.new(0.2, 0.2, 0.2)
+colorDropdown.BorderSizePixel = 0
+colorDropdown.Parent = espContainer
+
+local colorCorner = Instance.new("UICorner")
+colorCorner.CornerRadius = UDim.new(0, 5)
+colorCorner.Parent = colorDropdown
+
+local colors = {
+	White = Color3.new(1, 1, 1),
+	Red = Color3.new(1, 0, 0),
+	Blue = Color3.new(0, 0, 1),
+	Green = Color3.new(0, 1, 0),
+	Yellow = Color3.new(1, 1, 0),
+	Orange = Color3.new(1, 0.5, 0),
+	Cyan = Color3.new(0, 1, 1),
+	Pink = Color3.new(1, 0.5, 1),
+	Purple = Color3.new(0.5, 0, 1)
+}
+
+local currentColor = "White"
+local colorMenu = Instance.new("Frame")
+colorMenu.Size = UDim2.new(0, 80, 0, #colors * 25)
+colorMenu.Position = UDim2.new(0, 0, 1, 0)
+colorMenu.BackgroundColor3 = Color3.new(0, 0, 0)
+colorMenu.BackgroundTransparency = 0.8
+colorMenu.BorderSizePixel = 0
+colorMenu.Visible = false
+colorMenu.Parent = colorDropdown
+
+local colorMenuCorner = Instance.new("UICorner")
+colorMenuCorner.CornerRadius = UDim.new(0, 5)
+colorMenuCorner.Parent = colorMenu
+
+for i, (name, color) in pairs(colors) do
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 0, 25)
+	btn.Position = UDim2.new(0, 0, (i-1) * 25 / 225, 0)
+	btn.Text = name
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.BackgroundColor3 = Color3.new(0.2, 0.2, 0.2)
+	btn.BorderSizePixel = 0
+	btn.Parent = colorMenu
+	
+	btn.MouseButton1Click:Connect(function()
+		currentColor = name
+		espColor = color
+		colorDropdown.Text = name
+		colorMenu.Visible = false
+		if espEnabled then
+			updateESP()
+		end
+	end)
+end
+
+colorDropdown.MouseButton1Click:Connect(function()
+	colorMenu.Visible = not colorMenu.Visible
+end)
+
+espToggle.MouseButton1Click:Connect(function()
+	espEnabled = not espEnabled
+	espToggle.Text = espEnabled and "ON" or "OFF"
+	espToggle.BackgroundColor3 = espEnabled and Color3.new(0, 1, 0) or Color3.new(1, 0, 0)
+	if espEnabled then
+		updateESP()
+	else
+		clearESP()
+	end
+end)
+
+-- No Fog
+local noFogContainer = Instance.new("Frame")
+noFogContainer.Size = UDim2.new(0, 250, 0, 40)
+noFogContainer.Position = UDim2.new(0, 20, 0, 90)
+noFogContainer.BackgroundColor3 = Color3.new(0, 0, 0)
+noFogContainer.BackgroundTransparency = 0.5
+noFogContainer.BorderSizePixel = 0
+noFogContainer.Parent = visualFrame
+
+local noFogCorner = Instance.new("UICorner")
+noFogCorner.CornerRadius = UDim.new(0, 10)
+noFogCorner.Parent = noFogContainer
+
+local noFogLabel = Instance.new("TextLabel")
+noFogLabel.Size = UDim2.new(1, 0, 0, 20)
+noFogLabel.Text = "No Fog & Atmosphere"
+noFogLabel.TextColor3 = Color3.new(1, 1, 1)
+noFogLabel.BackgroundTransparency = 1
+noFogLabel.TextXAlignment = Enum.TextXAlignment.Left
+noFogLabel.Parent = noFogContainer
+
+local noFogToggle = Instance.new("TextButton")
+noFogToggle.Size = UDim2.new(0, 60, 0, 20)
+noFogToggle.Position = UDim2.new(1, -70, 0, 0)
+noFogToggle.Text = "OFF"
+noFogToggle.TextColor3 = Color3.new(1, 1, 1)
+noFogToggle.BackgroundColor3 = Color3.new(1, 0, 0)
+noFogToggle.BorderSizePixel = 0
+noFogToggle.Parent = noFogContainer
+
+local noFogCorner2 = Instance.new("UICorner")
+noFogCorner2.CornerRadius = UDim.new(1, 0)
+noFogCorner2.Parent = noFogToggle
+
+noFogToggle.MouseButton1Click:Connect(function()
+	noFog = not noFog
+	noFogToggle.Text = noFog and "ON" or "OFF"
+	noFogToggle.BackgroundColor3 = noFog and Color3.new(0, 1, 0) or Color3.new(1, 0, 0)
+	Lighting.FogColor = noFog and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
+	Lighting.FogEnd = noFog and 100000 or 100
+	Lighting.FogStart = noFog and 100000 or 0
+end)
+
+-- Full Bright
+local fullBrightContainer = Instance.new("Frame")
+fullBrightContainer.Size = UDim2.new(0, 250, 0, 40)
+fullBrightContainer.Position = UDim2.new(0, 20, 0, 140)
+fullBrightContainer.BackgroundColor3 = Color3.new(0, 0, 0)
+fullBrightContainer.BackgroundTransparency = 0.5
+fullBrightContainer.BorderSizePixel = 0
+fullBrightContainer.Parent = visualFrame
+
+local fullBrightCorner = Instance.new("UICorner")
+fullBrightCorner.CornerRadius = UDim.new(0, 10)
+fullBrightCorner.Parent = fullBrightContainer
+
+local fullBrightLabel = Instance.new("TextLabel")
+fullBrightLabel.Size = UDim2.new(1, 0, 0, 20)
+fullBrightLabel.Text = "Full Bright"
+fullBrightLabel.TextColor3 = Color3.new(1, 1, 1)
+fullBrightLabel.BackgroundTransparency = 1
+fullBrightLabel.TextXAlignment = Enum.TextXAlignment.Left
+fullBrightLabel.Parent = fullBrightContainer
+
+local fullBrightToggle = Instance.new("TextButton")
+fullBrightToggle.Size = UDim2.new(0, 60, 0, 20)
+fullBrightToggle.Position = UDim2.new(1, -70, 0, 0)
+fullBrightToggle.Text = "OFF"
+fullBrightToggle.TextColor3 = Color3.new(1, 1, 1)
+fullBrightToggle.BackgroundColor3 = Color3.new(1, 0, 0)
+fullBrightToggle.BorderSizePixel = 0
+fullBrightToggle.Parent = fullBrightContainer
+
+local fullBrightCorner2 = Instance.new("UICorner")
+fullBrightCorner2.CornerRadius = UDim.new(1, 0)
+fullBrightCorner2.Parent = fullBrightToggle
+
+fullBrightToggle.MouseButton1Click:Connect(function()
+	fullBright = not fullBright
+	fullBrightToggle.Text = fullBright and "ON" or "OFF"
+	fullBrightToggle.BackgroundColor3 = fullBright and Color3.new(0, 1, 0) or Color3.new(1, 0, 0)
+	Lighting.Brightness = fullBright and 2 or 1
+end)
+
+-- COMBAT SECTION
+local combatFrame = createSectionContent("Combat")
+local combatLabel = Instance.new("TextLabel")
+combatLabel.Size = UDim2.new(1, 0, 0, 50)
+combatLabel.Position = UDim2.new(0, 0, 0.4, 0)
+combatLabel.Text = "There is nothing yet :("
+combatLabel.TextColor3 = Color3.new(1, 1, 1)
+combatLabel.TextScaled = true
+combatLabel.BackgroundTransparency = 1
+combatLabel.Parent = combatFrame
+
+-- CHAT SECTION
+local chatFrame = createSectionContent("Chat")
+local chatLabel = Instance.new("TextLabel")
+chatLabel.Size = UDim2.new(1, 0, 0, 50)
+chatLabel.Position = UDim2.new(0, 0, 0.4, 0)
+chatLabel.Text = "Chat logs will appear here"
+chatLabel.TextColor3 = Color3.new(1, 1, 1)
+chatLabel.TextScaled = true
+chatLabel.BackgroundTransparency = 1
+chatLabel.Parent = chatFrame
+
+local chatList = Instance.new("ScrollingFrame")
+chatList.Size = UDim2.new(1, -20, 1, -60)
+chatList.Position = UDim2.new(0, 10, 0, 50)
+chatList.BackgroundColor3 = Color3.new(0, 0, 0)
+chatList.BackgroundTransparency = 0.5
+chatList.BorderSizePixel = 0
+chatList.CanvasSize = UDim2.new(0, 0, 0, 0)
+chatList.ScrollBarThickness = 5
+chatList.Parent = chatFrame
+
+local chatCorner = Instance.new("UICorner")
+chatCorner.CornerRadius = UDim.new(0, 10)
+chatCorner.Parent = chatList
+
+-- Чат логгер (исправленный)
+local function logChat(player, message)
+	local time = os.date("%H:%M")
+	local msgLabel = Instance.new("TextLabel")
+	msgLabel.Size = UDim2.new(1, 0, 0, 25)
+	msgLabel.Text = player.Name .. " [" .. time .. "] - " .. message
+	msgLabel.TextColor3 = Color3.new(1, 1, 1)
+	msgLabel.TextXAlignment = Enum.TextXAlignment.Left
+	msgLabel.BackgroundTransparency = 1
+	msgLabel.Parent = chatList
+	
+	chatList.CanvasSize = UDim2.new(0, 0, 0, chatList.CanvasSize.Y.Offset + 25)
+	chatList.CanvasPosition = UDim2.new(0, 0, 1, 0)
+end
+
+-- Перехват сообщений всех игроков
+for _, player in ipairs(Players:GetPlayers()) do
+	player.Chatted:Connect(function(message)
+		logChat(player, message)
+	end)
+end
+
+Players.PlayerAdded:Connect(function(player)
+	player.Chatted:Connect(function(message)
+		logChat(player, message)
+	end)
+end)
+
+-- EFFICIENCY SECTION
+local efficiencyFrame = createSectionContent("Efficiency")
+
+-- Potato Mode
+local potatoContainer = Instance.new("Frame")
+potatoContainer.Size = UDim2.new(0, 250, 0, 40)
+potatoContainer.Position = UDim2.new(0, 20, 0, 20)
+potatoContainer.BackgroundColor3 = Color3.new(0, 0, 0)
+potatoContainer.BackgroundTransparency = 0.5
+potatoContainer.BorderSizePixel = 0
+potatoContainer.Parent = efficiencyFrame
+
+local potatoCorner = Instance.new("UICorner")
+potatoCorner.CornerRadius = UDim.new(0, 10)
+potatoCorner.Parent = potatoContainer
+
+local potatoLabel = Instance.new("TextLabel")
+potatoLabel.Size = UDim2.new(1, 0, 0, 20)
+potatoLabel.Text = "Potato Mode"
+potatoLabel.TextColor3 = Color3.new(1, 1, 1)
+potatoLabel.BackgroundTransparency = 1
+potatoLabel.TextXAlignment = Enum.TextXAlignment.Left
+potatoLabel.Parent = potatoContainer
+
+local potatoToggle = Instance.new("TextButton")
+potatoToggle.Size = UDim2.new(0, 60, 0, 20)
+potatoToggle.Position = UDim2.new(1, -70, 0, 0)
+potatoToggle.Text = "OFF"
+potatoToggle.TextColor3 = Color3.new(1, 1, 1)
+potatoToggle.BackgroundColor3 = Color3.new(1, 0, 0)
+potatoToggle.BorderSizePixel = 0
+potatoToggle.Parent = potatoContainer
+
+local potatoCorner2 = Instance.new("UICorner")
+potatoCorner2.CornerRadius = UDim.new(1, 0)
+potatoCorner2.Parent = potatoToggle
+
+potatoToggle.MouseButton1Click:Connect(function()
+	potatoMode = not potatoMode
+	potatoToggle.Text = potatoMode and "ON" or "OFF"
+	potatoToggle.BackgroundColor3 = potatoMode and Color3.new(0, 1, 0) or Color3.new(1, 0, 0)
+	if potatoMode then
+		Lighting.GlobalShadows = false
+		Lighting.ShadowColor = Color3.new(0, 0, 0)
+		workspace.StreamingEnabled = true
+		Lighting.OutdoorAmbient = Color3.new(0.5, 0.5, 0.5)
+		Lighting.IndoorAmbient = Color3.new(0.5, 0.5, 0.5)
+	else
+		Lighting.GlobalShadows = true
+		workspace.StreamingEnabled = false
+		Lighting.OutdoorAmbient = Color3.new(0, 0, 0)
+		Lighting.IndoorAmbient = Color3.new(0, 0, 0)
+	end
+end)
+
+-- FPS Limiter (исправленный)
+local fpsContainer = Instance.new("Frame")
+fpsContainer.Size = UDim2.new(0, 250, 0, 80)
+fpsContainer.Position = UDim2.new(0, 20, 0, 70)
+fpsContainer.BackgroundColor3 = Color3.new(0, 0, 0)
+fpsContainer.BackgroundTransparency = 0.5
+fpsContainer.BorderSizePixel = 0
+fpsContainer.Parent = efficiencyFrame
+
+local fpsCorner = Instance.new("UICorner")
+fpsCorner.CornerRadius = UDim.new(0, 10)
+fpsCorner.Parent = fpsContainer
+
+local fpsLabel = Instance.new("TextLabel")
+fpsLabel.Size = UDim2.new(1, 0, 0, 20)
+fpsLabel.Text = "FPS Limiter"
+fpsLabel.TextColor3 = Color3.new(1, 1, 1)
+fpsLabel.BackgroundTransparency = 1
+fpsLabel.TextXAlignment = Enum.TextXAlignment.Left
+fpsLabel.Parent = fpsContainer
+
+local fpsToggle = Instance.new("TextButton")
+fpsToggle.Size = UDim2.new(0, 60, 0, 20)
+fpsToggle.Position = UDim2.new(1, -70, 0, 0)
+fpsToggle.Text = "OFF"
+fpsToggle.TextColor3 = Color3.new(1, 1, 1)
+fpsToggle.BackgroundColor3 = Color3.new(1, 0, 0)
+fpsToggle.BorderSizePixel = 0
+fpsToggle.Parent = fpsContainer
+
+local fpsCorner2 = Instance.new("UICorner")
+fpsCorner2.CornerRadius = UDim.new(1, 0)
+fpsCorner2.Parent = fpsToggle
+
+local fpsSlider = Instance.new("Frame")
+fpsSlider.Size = UDim2.new(0.8, 0, 0, 5)
+fpsSlider.Position = UDim2.new(0, 0, 0.5, 0)
+fpsSlider.BackgroundColor3 = Color3.new(0.3, 0.3, 0.3)
+fpsSlider.BorderSizePixel = 0
+fpsSlider.Parent = fpsContainer
+
+local fpsSliderFill = Instance.new("Frame")
+fpsSliderFill.Size = UDim2.new(0, 0, 1, 0)
+fpsSliderFill.BackgroundColor3 = Color3.new(0.8, 0, 0)
+fpsSliderFill.BorderSizePixel = 0
+fpsSliderFill.Parent = fpsSlider
+
+local fpsValueBox = Instance.new("TextBox")
+fpsValueBox.Size = UDim2.new(0, 50, 0, 20)
+fpsValueBox.Position = UDim2.new(1, -60, 0.5, -10)
+fpsValueBox.Text = "60"
+fpsValueBox.TextColor3 = Color3.new(1, 1, 1)
+fpsValueBox.BackgroundColor3 = Color3.new(0.2, 0.2, 0.2)
+fpsValueBox.BorderSizePixel = 0
+fpsValueBox.Parent = fpsContainer
+
+local fpsBoxCorner = Instance.new("UICorner")
+fpsBoxCorner.CornerRadius = UDim.new(0, 5)
+fpsBoxCorner.Parent = fpsValueBox
+
+local fpsDragging = false
+fpsSlider.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		fpsDragging = true
+	end
+end)
+fpsSlider.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		fpsDragging = false
+	end
+end)
+fpsSlider.InputChanged:Connect(function(input)
+	if fpsDragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+		local pos = math.clamp((input.Position.X - fpsSlider.AbsolutePosition.X) / fpsSlider.AbsoluteSize.X, 0, 1)
+		local val = math.floor(1 + 999 * pos)
+		fpsSliderFill.Size = UDim2.new(pos, 0, 1, 0)
+		fpsValueBox.Text = tostring(val)
+		fpsLimit = val
+		if fpsLimitEnabled then
+			updateFPSLimiter()
+		end
+	end
+end)
+fpsValueBox.FocusLost:Connect(function()
+	local val = tonumber(fpsValueBox.Text) or 60
+	val = math.clamp(val, 1, 1000)
+	fpsValueBox.Text = tostring(val)
+	fpsLimit = val
+	fpsSliderFill.Size = UDim2.new((val - 1) / 999, 0, 1, 0)
+	if fpsLimitEnabled then
+		updateFPSLimiter()
+	end
+end)
+
+fpsToggle.MouseButton1Click:Connect(function()
+	fpsLimitEnabled = not fpsLimitEnabled
+	fpsToggle.Text = fpsLimitEnabled and "ON" or "OFF"
+	fpsToggle.BackgroundColor3 = fpsLimitEnabled and Color3.new(0, 1, 0) or Color3.new(1, 0, 0)
+	if fpsLimitEnabled then
+		updateFPSLimiter()
+	else
+		if fpsLimiter then
+			fpsLimiter:Disconnect()
+			fpsLimiter = nil
+		end
+	end
+end)
+
+function updateFPSLimiter()
+	if fpsLimiter then
+		fpsLimiter:Disconnect()
+		fpsLimiter = nil
+	end
+	local lastTime = tick()
+	fpsLimiter = RunService.RenderStepped:Connect(function()
+		local currentTime = tick()
+		local delta = currentTime - lastTime
+		local targetDelta = 1 / fpsLimit
+		if delta < targetDelta then
+			task.wait(targetDelta - delta)
+		end
+		lastTime = tick()
+	end)
+end
+
+-- SETTINGS SECTION
+local settingsFrame = createSectionContent("Settings")
+
+-- Toggle Keybind
+local keybindContainer = Instance.new("Frame")
+keybindContainer.Size = UDim2.new(0, 250, 0, 60)
+keybindContainer.Position = UDim2.new(0, 20, 0, 20)
+keybindContainer.BackgroundColor3 = Color3.new(0, 0, 0)
+keybindContainer.BackgroundTransparency = 0.5
+keybindContainer.BorderSizePixel = 0
+keybindContainer.Parent = settingsFrame
+
+local keybindCorner = Instance.new("UICorner")
+keybindCorner.CornerRadius = UDim.new(0, 10)
+keybindCorner.Parent = keybindContainer
+
+local keybindLabel = Instance.new("TextLabel")
+keybindLabel.Size = UDim2.new(1, 0, 0, 20)
+keybindLabel.Text = "Toggle Keybind"
+keybindLabel.TextColor3 = Color3.new(1, 1, 1)
+keybindLabel.BackgroundTransparency = 1
+keybindLabel.TextXAlignment = Enum.TextXAlignment.Left
+keybindLabel.Parent = keybindContainer
+
+local keybindInput = Instance.new("TextBox")
+keybindInput.Size = UDim2.new(0, 60, 0, 20)
+keybindInput.Position = UDim2.new(0, 0, 0.5, 0)
+keybindInput.Text = "V"
+keybindInput.TextColor3 = Color3.new(1, 1, 1)
+keybindInput.BackgroundColor3 = Color3.new(0.2, 0.2, 0.2)
+keybindInput.BorderSizePixel = 0
+keybindInput.Parent = keybindContainer
+
+local keybindInputCorner = Instance.new("UICorner")
+keybindInputCorner.CornerRadius = UDim.new(0, 5)
+keybindInputCorner.Parent = keybindInput
+
+keybindInput.FocusLost:Connect(function()
+	keybindInput.Text = "Waiting for key..."
+	local key = UserInputService.InputBegan:Wait()
+	keybindInput.Text = key.KeyCode.Name
+	toggleKey = key.KeyCode
+end)
+
+-- Destroy Script
+local destroyContainer = Instance.new("Frame")
+destroyContainer.Size = UDim2.new(0, 250, 0, 60)
+destroyContainer.Position = UDim2.new(0, 20, 0, 90)
+destroyContainer.BackgroundColor3 = Color3.new(0, 0, 0)
+destroyContainer.BackgroundTransparency = 0.5
+destroyContainer.BorderSizePixel = 0
+destroyContainer.Parent = settingsFrame
+
+local destroyCorner = Instance.new("UICorner")
+destroyCorner.CornerRadius = UDim.new(0, 10)
+destroyCorner.Parent = destroyContainer
+
+local destroyLabel = Instance.new("TextLabel")
+destroyLabel.Size = UDim2.new(1, 0, 0, 20)
+destroyLabel.Text = "Destroy Script"
+destroyLabel.TextColor3 = Color3.new(1, 1, 1)
+destroyLabel.BackgroundTransparency = 1
+destroyLabel.TextXAlignment = Enum.TextXAlignment.Left
+destroyLabel.Parent = destroyContainer
+
+local destroyBtn = Instance.new("TextButton")
+destroyBtn.Size = UDim2.new(0, 80, 0, 25)
+destroyBtn.Position = UDim2.new(0, 0, 0.5, 0)
+destroyBtn.Text = "DESTROY"
+destroyBtn.TextColor3 = Color3.new(1, 1, 1)
+destroyBtn.BackgroundColor3 = Color3.new(0.8, 0, 0)
+destroyBtn.BorderSizePixel = 0
+destroyBtn.Parent = destroyContainer
+
+local destroyBtnCorner = Instance.new("UICorner")
+destroyBtnCorner.CornerRadius = UDim.new(0, 10)
+destroyBtnCorner.Parent = destroyBtn
+
+destroyBtn.MouseButton1Click:Connect(function()
+	flyEnabled = false
+	espEnabled = false
+	noFog = false
+	fullBright = false
+	potatoMode = false
+	fpsLimitEnabled = false
+	clearESP()
+	if fpsLimiter then
+		fpsLimiter:Disconnect()
+		fpsLimiter = nil
+	end
+	screenGui:Destroy()
+end)
+
+-- CREDITS SECTION
+local creditsFrame = createSectionContent("Credits")
+local creditsLabel = Instance.new("TextLabel")
+creditsLabel.Size = UDim2.new(1, 0, 0, 50)
+creditsLabel.Position = UDim2.new(0, 0, 0.4, 0)
+creditsLabel.Text = "Created by Marckoq\n❤️ Thank you for using! ❤️"
+creditsLabel.TextColor3 = Color3.new(1, 1, 1)
+creditsLabel.TextScaled = true
+creditsLabel.BackgroundTransparency = 1
+creditsLabel.RichText = true
+creditsLabel.Parent = creditsFrame
+
+-- ESP функции
+local espHighlights = {}
+
+function updateESP()
+	clearESP()
+	for _, player in pairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer and player.Character then
+			local highlight = Instance.new("Highlight")
+			highlight.FillColor = espColor
+			highlight.OutlineColor = espColor
+			highlight.FillTransparency = 0.5
+			highlight.OutlineTransparency = 0
+			highlight.Parent = player.Character
+			table.insert(espHighlights, highlight)
+		end
+	end
+end
+
+function clearESP()
+	for _, highlight in ipairs(espHighlights) do
+		highlight:Destroy()
+	end
+	espHighlights = {}
+end
+
+-- Обработка ввода
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.KeyCode == toggleKey then
+		menuOpen = not menuOpen
+		animateMenu(menuOpen)
+	end
+	if input.KeyCode == flyKey and not menuOpen then
+		flyEnabled = not flyEnabled
+		if flyEnabled then
+			LocalPlayer.Character:FindFirstChild("Humanoid").PlatformStand = true
+			Camera.CameraType = Enum.CameraType.Fixed
+			task.spawn(function()
+				while flyEnabled do
+					local moveDir = Vector3.new(0, 0, 0)
+					if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveDir = moveDir + Camera.CFrame.LookVector end
+					if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveDir = moveDir - Camera.CFrame.LookVector end
+					if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveDir = moveDir - Camera.CFrame.RightVector end
+					if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveDir = moveDir + Camera.CFrame.RightVector end
+					if UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveDir = moveDir + Vector3.new(0, 1, 0) end
+					if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then moveDir = moveDir - Vector3.new(0, 1, 0) end
+					
+					if moveDir.Magnitude > 0 then
+						moveDir = moveDir.Unit * flySpeed
+					end
+					
+					LocalPlayer.Character:FindFirstChild("HumanoidRootPart").Velocity = moveDir
+					task.wait()
+				end
+			end)
+		else
+			LocalPlayer.Character:FindFirstChild("Humanoid").PlatformStand = false
+			Camera.CameraType = Enum.CameraType.Custom
+		end
+	end
+end)
+
+-- Блокировка скорости и прыжка (исправленная)
+RunService.Heartbeat:Connect(function()
+	if LocalPlayer.Character then
+		local hum = LocalPlayer.Character:FindFirstChild("Humanoid")
+		if hum then
+			if walkLocked then
+				if hum.WalkSpeed ~= currentWalkSpeed and currentWalkSpeed ~= 0 then
+					hum.WalkSpeed = currentWalkSpeed
+				elseif currentWalkSpeed == 0 and hum.WalkSpeed ~= lastServerSpeed then
+					hum.WalkSpeed = lastServerSpeed
+				end
+			end
+			if jumpLocked then
+				if hum.JumpPower ~= currentJumpPower and currentJumpPower ~= 0 then
+					hum.JumpPower = currentJumpPower
+				elseif currentJumpPower == 0 and hum.JumpPower ~= lastServerJump then
+					hum.JumpPower = lastServerJump
+				end
+			end
+		end
+	end
+end)
+
+-- Инициализация
+LocalPlayer.CharacterAdded:Connect(function(character)
+	local hum = character:WaitForChild("Humanoid")
+	if walkLocked and currentWalkSpeed ~= 0 then
+		hum.WalkSpeed = currentWalkSpeed
+	end
+	if jumpLocked and currentJumpPower ~= 0 then
+		hum.JumpPower = currentJumpPower
+	end
+	if flyEnabled then
+		hum.PlatformStand = true
+	end
+end)
+
+print("Marckoq Admin Panel v1.5 loaded successfully!")
